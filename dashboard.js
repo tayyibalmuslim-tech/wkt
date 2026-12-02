@@ -389,6 +389,8 @@ function taskIcon(name) {
       '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 12h16M12 4v16"/>',
     repeat:
       '<path d="M18 8a7 7 0 0 0-12-2L3 9m0-5v5h5m-2 7a7 7 0 0 0 12 2l3-3m0 5v-5h-5"/>',
+    checklist:
+      '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/>',
   };
   const markup = `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${paths[name] || paths.circle}</svg>`;
   taskIconMarkup.set(name, markup);
@@ -468,6 +470,93 @@ function refreshTaskOrderRows(ordered, selector) {
     });
   });
 }
+/* Inline checklist: items are ticked straight from the row; the panel is
+   built only when opened and stays open across re-renders. */
+const expandedTaskChecklists = new Set();
+function rowChecklist(t, mode) {
+  return t.historical || t.virtual || t.recurrent || mode === 'series' ||
+    !Array.isArray(t.checklist)
+    ? []
+    : t.checklist;
+}
+function checklistSummary(items) {
+  return `${items.filter((item) => item.done).length}/${items.length}`;
+}
+function checklistItemsMarkup(t) {
+  return `<ul class="task-row-checklist-items">${(t.checklist || [])
+    .map(
+      (item) =>
+        `<li><label class="task-row-checklist-item ${item.done ? 'is-done' : ''}"><input type="checkbox" data-checklist-item="${esc(item.id)}" ${item.done ? 'checked' : ''}><span>${esc(item.text)}</span></label></li>`,
+    )
+    .join('')}</ul>`;
+}
+function taskChecklistRecord(t) {
+  // The stored record, not a read copy: recurring occurrences are copies of
+  // their series and only gain their own checklist once edited (detached).
+  if (!t || t.historical || t.virtual || t.recurrent) return null;
+  if (t.executionBase) return executionRecord(t) || null;
+  const list = t.date ? state.sunsetDays[t.date]?.tasks : state.taskInbox;
+  return list?.find((x) => x.id === t.id && !x.executionBase) || null;
+}
+function setTaskChecklistItem(t, itemId, done) {
+  const record = taskChecklistRecord(t);
+  if (!record?.checklist?.some((item) => item.id === itemId))
+    throw Error('تغيرت قائمة التحقق. افتح المهمة مجددًا.');
+  record.checklist = record.checklist.map((item) =>
+    item.id === itemId ? { ...item, done } : item,
+  );
+  save();
+  return record;
+}
+function refreshTaskChecklistRows(t) {
+  // The same task can be mounted several times (shared projects, families).
+  document.querySelectorAll('.task-row').forEach((card) => {
+    if (
+      card.dataset.taskId !== t.id ||
+      card.dataset.taskDate !== (t.date || '') ||
+      card.dataset.rowMode === 'series'
+    )
+      return;
+    const items = t.checklist || [],
+      summary = checklistSummary(items);
+    rowOwn(card, '[data-checklist-summary]').forEach(
+      (node) => (node.textContent = summary),
+    );
+    rowOwn(card, '[data-checklist-toggle]').forEach((button) => {
+      button.classList.toggle(
+        'is-complete',
+        items.length > 0 && items.every((item) => item.done),
+      );
+      button.setAttribute(
+        'aria-label',
+        `قائمة تحقق ${t.name}: ${summary.replace('/', ' من ')}`,
+      );
+    });
+    rowOwn(card, '[data-checklist-item]').forEach((input) => {
+      const item = items.find((x) => x.id === input.dataset.checklistItem);
+      if (!item) return;
+      input.checked = item.done;
+      input.closest('label').classList.toggle('is-done', item.done);
+    });
+  });
+}
+function toggleTaskChecklist(card) {
+  const t = rowTask(card),
+    button = rowOwn(card, '[data-checklist-toggle]')[0],
+    panel = rowOwn(card, '.task-row-checklist')[0];
+  if (!t || !button || !panel) return;
+  const key = taskIdentity(t),
+    opening = button.getAttribute('aria-expanded') !== 'true';
+  button.setAttribute('aria-expanded', String(opening));
+  if (opening) {
+    expandedTaskChecklists.add(key);
+    panel.innerHTML = checklistItemsMarkup(t);
+  } else {
+    expandedTaskChecklists.delete(key);
+    panel.replaceChildren();
+  }
+  panel.hidden = !opening;
+}
 function taskRow(
   t,
   mode = 'planner',
@@ -491,6 +580,10 @@ function taskRow(
   const expanded =
     visibleChildren.length > 0 &&
     (expandedTaskRows.has(key) || !!context?.forced?.has(key));
+  const checklist = rowChecklist(t, mode),
+    checklistOpen =
+      checklist.length > 0 && expandedTaskChecklists.has(key),
+    checklistLabel = checklistSummary(checklist);
   const hideDescription = !!context?.hideDescription;
   const fullText =
     t.name + (!hideDescription && t.description ? ' — ' + t.description : '');
@@ -527,8 +620,10 @@ function taskRow(
         <span class="task-row-metrics">${mode === 'series' || t.virtual ? '' : taskRowMetrics(t, children)}</span>
         ${children.length ? `<span class="task-row-count" title="الفروع المسجلة فعلتها / جميع الفروع">${children.filter((c) => outcome(c) === 'done').length}/${children.length}</span>` : ''}
       </button>
+      ${checklist.length ? `<button type="button" class="task-row-checklist-toggle ${checklist.every((item) => item.done) ? 'is-complete' : ''}" data-checklist-toggle aria-controls="${rowId}-checklist" aria-expanded="${checklistOpen}" title="قائمة التحقق: المنجز / الكل" aria-label="قائمة تحقق ${esc(t.name)}: ${checklistLabel.replace('/', ' من ')}">${taskIcon('checklist')}<span data-checklist-summary>${checklistLabel}</span></button>` : ''}
       <div class="task-row-actions daily-task-controls">${primary}<details class="task-row-secondary"><summary aria-label="المزيد من إجراءات ${esc(t.name)}" title="إجراءات إضافية">${taskIcon('more')}</summary><div>${t.historical ? '<span>سجل للقراءة فقط</span>' : mode === 'series' ? `<button type="button" data-del="${esc(t.id)}">حذف السلسلة</button>` : t.virtual ? '<span>فروع محفوظة لأصل محذوف</span>' : `<button type="button" data-task-child>إضافة فرعية</button><button type="button" data-task-delete>حذف المهمة</button>`}</div></details></div>
     </div>
+    ${checklist.length ? `<div id="${rowId}-checklist" class="task-row-checklist" ${checklistOpen ? '' : 'hidden'}>${checklistOpen ? checklistItemsMarkup(t) : ''}</div>` : ''}
     ${visibleChildren.length ? `<div id="${rowId}-children" class="task-children" ${expanded ? '' : 'hidden'}>${expanded ? visibleChildren.map((c) => taskRow(c, mode, depth + 1, path, context)).join('') : ''}</div>` : ''}
   </article>`;
 }
@@ -845,6 +940,10 @@ function bindTaskCards(root = app, insideManager = false) {
       toggleTaskRow(card);
       return;
     }
+    if (target.matches('[data-checklist-toggle]')) {
+      toggleTaskChecklist(card);
+      return;
+    }
     if (target.matches('[data-task-select]')) {
       selectTaskRow(card, !card.classList.contains('is-selected'));
       return;
@@ -879,6 +978,24 @@ function bindTaskCards(root = app, insideManager = false) {
     }
   });
   root.onchange = taskReadScope((e) => {
+    const checklistInput = e.target.closest('[data-checklist-item]');
+    if (checklistInput) {
+      const card = checklistInput.closest('.task-row'),
+        t = card && rowTask(card);
+      if (!t) return;
+      try {
+        const record = setTaskChecklistItem(
+          t,
+          checklistInput.dataset.checklistItem,
+          checklistInput.checked,
+        );
+        refreshTaskChecklistRows({ ...record, date: t.date || '' });
+      } catch (error) {
+        checklistInput.checked = !checklistInput.checked;
+        toast(error.message);
+      }
+      return;
+    }
     const dailyOrderInput = e.target.closest('[data-day-task-order]');
     if (dailyOrderInput && root.id === 'allDayTaskCards') {
       const task = rowTask(dailyOrderInput.closest('.task-row'));
