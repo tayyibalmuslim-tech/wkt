@@ -28,9 +28,10 @@ run(`state.taskInbox=[{id:'parent',name:'Parent',expectedSlots:4},
   {id:'child',name:'Child',parentId:'parent',parentDate:'',expectedSlots:4}];
   state.sunsetDays={};state.repeat=[];state.projects=[];state.starterIntroPending=false;
   view='dashboard';render();openPlannerEditor(findTask('parent',''));`);
-assert.equal($('.task-checklist'), null, 'only subtask editors have checklists');
+assert.ok($('#plannerForm .task-checklist'), 'main task editors have checklists too');
+click('#closePlanner');
 open();
-assert.ok($('#plannerForm > .task-checklist'));
+assert.ok($('#plannerForm .task-checklist'));
 input($('[data-checklist-new]'), 'First item');
 click('[data-checklist-add]');
 input($('[data-checklist-new]'), 'Second item');

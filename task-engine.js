@@ -1367,13 +1367,26 @@ function formProjectField(dialog, t) {
   // Subtasks can keep inherited memberships or override them in their own picker.
 }
 function attachTaskChecklist(form, task) {
-  if (!task.parentId) return () => undefined;
+  // Main tasks and subtasks share the same checklist; items are also ticked
+  // straight from the task row (see setTaskChecklistItem in dashboard.js).
   const items = structuredClone(task.checklist || []),
-    section = document.createElement('section');
+    section = document.createElement('details');
+  // Collapsed while empty so the editor stays compact; open once it has items.
   section.className = 'task-checklist';
-  section.setAttribute('aria-labelledby', 'taskChecklistTitle');
-  section.innerHTML = '<div class="task-checklist-heading"><h3 id="taskChecklistTitle">قائمة تحقق</h3><span data-checklist-count aria-live="polite"></span></div><div data-checklist-items></div><div class="task-checklist-add"><input type="text" maxlength="500" aria-label="بند جديد في قائمة التحقق" placeholder="اكتب بندًا جديدًا…" data-checklist-new><button type="button" class="secondary" data-checklist-add>＋ إضافة</button></div><p class="hint">تُحفظ البنود مع حفظ المهمة.</p>';
-  form.querySelector('#plannerError').before(section);
+  section.open = items.length > 0;
+  section.innerHTML = '<summary class="task-checklist-heading"><h3 id="taskChecklistTitle">قائمة تحقق</h3><span data-checklist-count aria-live="polite"></span></summary><div class="task-checklist-body"><div data-checklist-items></div><div class="task-checklist-add"><input type="text" maxlength="500" aria-label="بند جديد في قائمة التحقق" placeholder="اكتب بندًا جديدًا…" data-checklist-new><button type="button" class="secondary" data-checklist-add>＋ إضافة</button></div><p class="hint">تُحفظ البنود مع حفظ المهمة، ويمكن تعليمها مباشرة من صف المهمة.</p></div>';
+  // Fully remove collapsed controls from layout and the tab order.
+  const body = section.querySelector('.task-checklist-body');
+  body.hidden = !section.open;
+  section.addEventListener('toggle', () => (body.hidden = !section.open));
+  // Share one line with the schedule disclosure while both are closed.
+  const schedule = form.querySelector('.planner-schedule-details'),
+    row = document.createElement('div');
+  row.className = 'planner-disclosures';
+  if (schedule) {
+    schedule.before(row);
+    row.append(schedule, section);
+  } else form.querySelector('#plannerError').before(section);
   const list = section.querySelector('[data-checklist-items]'),
     composer = section.querySelector('[data-checklist-new]'),
     add = section.querySelector('[data-checklist-add]');
@@ -1610,7 +1623,6 @@ function openPlannerEditor(
       const selectedProjects = selectedProjectIds(form, draft);
       const next = {
           ...draft,
-          ...(draft.parentId ? { checklist: readChecklist() } : {}),
           name,
           description: f.taskDescription.value.trim(),
           showInMonthlyCalendar: f.showInMonthlyCalendar.checked,
@@ -1631,6 +1643,11 @@ function openPlannerEditor(
               : null,
         },
         progress = f.completedSlots ? +f.completedSlots.value : null;
+      // Keep task records lean: store the list only once it has items, but
+      // write an empty list when clearing one so every save path removes it.
+      const checklist = readChecklist();
+      if (checklist.length || draft.checklist?.length) next.checklist = checklist;
+      else delete next.checklist;
       if (
         progress !== null &&
         (!Number.isInteger(progress) || progress < 0 || progress > 9999)
