@@ -238,6 +238,24 @@ function openProjectGoals(project, goalId = '') {
   dialog.showModal();
   if (goalId) edit(goalId);
 }
+// The project's linked action becomes the default action of tasks created inside it.
+function projectActionId(projectIds) {
+  for (const id of projectIds || []) {
+    const actionId = state.projects?.find((p) => p.id === id)?.actionId;
+    if (actionId && state.actions.some((a) => a.id === actionId))
+      return actionId;
+  }
+  return '';
+}
+function projectActionChip(project) {
+  const action = project.actionId
+    ? state.actions.find((a) => a.id === project.actionId)
+    : null;
+  if (!project.actionId) return '';
+  if (!action)
+    return '<span class="project-action-chip missing" title="الفعل المرتبط بالمشروع محذوف">الفعل المرتبط محذوف</span>';
+  return `<span class="project-action-chip" title="المهام الجديدة في المشروع ترتبط بهذا الفعل تلقائيًا"><i style="background:${esc(ActionCategories.color(state, action))}"></i>${esc(action.name)}</span>`;
+}
 function validateProjects(s) {
   if (
     s.tafsirDefaultInstalled !== undefined &&
@@ -267,6 +285,8 @@ function validateProjects(s) {
         new Set(p.taskOrder).size !== p.taskOrder.length)
     )
       throw Error('ترتيب مهام المشروع غير صالح');
+    if (p.actionId !== undefined && typeof p.actionId !== 'string')
+      throw Error('فعل المشروع غير صالح');
     validateProjectGoals(p.goals);
     ids.add(p.id);
   }
@@ -841,9 +861,10 @@ function openProjectEditor(project = null) {
     document.body.append(dialog);
   }
   const originalState = state;
-  dialog.innerHTML = `<div class="dialog-head"><h2 id="projectEditorTitle">${project ? 'تعديل المشروع' : 'مشروع جديد'}</h2><button type="button" data-close-project aria-label="إغلاق">×</button></div><form id="projectForm"><label class="field">اسم المشروع<input name="projectName" required maxlength="100" value="${esc(project?.name || '')}"></label><label class="field">وصف مختصر<textarea name="description" maxlength="1000">${esc(project?.description || '')}</textarea></label><p role="alert" id="projectError"></p><button class="primary">حفظ المشروع</button></form>`;
+  dialog.innerHTML = `<div class="dialog-head"><h2 id="projectEditorTitle">${project ? 'تعديل المشروع' : 'مشروع جديد'}</h2><button type="button" data-close-project aria-label="إغلاق">×</button></div><form id="projectForm"><label class="field">اسم المشروع<input name="projectName" required maxlength="100" value="${esc(project?.name || '')}"></label><label class="field">وصف مختصر<textarea name="description" maxlength="1000">${esc(project?.description || '')}</textarea></label><div class="field task-action-field project-action-field"><input type="hidden" name="actionId" value="${esc(project?.actionId || '')}"><button type="button" class="secondary task-action-trigger" data-task-action-trigger aria-haspopup="dialog" aria-controls="taskActionPicker"><span class="task-action-caption">الفعل المرتبط بالمشروع</span><span class="task-action-selected" data-task-action-label>بدون ربط — اختر فعلًا</span><span class="task-action-arrow" aria-hidden="true">▾</span></button></div><p class="hint">كل مهمة أو فرعية جديدة تضيفها داخل المشروع تأخذ هذا الفعل تلقائيًا، ويمكنك تغييره من محرر المهمة.</p>${project && projectTasks(project.id).length ? '<label class="monthly-visibility"><input type="checkbox" name="applyActionToTasks"> تطبيق الفعل أيضًا على جميع مهام المشروع الحالية</label>' : ''}<p role="alert" id="projectError"></p><button class="primary">حفظ المشروع</button></form>`;
   dialog.setAttribute('aria-labelledby', 'projectEditorTitle');
   dialog.querySelector('[data-close-project]').onclick = () => dialog.close();
+  attachTaskActionPicker($('#projectForm'));
   $('#projectForm').onsubmit = (e) => {
     e.preventDefault();
     if (state !== originalState) {
@@ -862,17 +883,42 @@ function openProjectEditor(project = null) {
       $('#projectError').textContent = 'المشروع لم يعد موجودًا.';
       return;
     }
+    const actionId = f.actionId.value;
+    if (
+      actionId &&
+      actionId !== target?.actionId &&
+      !state.actions.some((a) => a.id === actionId)
+    ) {
+      $('#projectError').textContent = 'اختر فعلًا موجودًا أو بدون ربط.';
+      return;
+    }
     const next = {
       id: project?.id || uid(),
       name,
       description: f.description.value.trim(),
     };
-    if (target) Object.assign(target, next);
-    else state.projects.push(next);
+    if (actionId) next.actionId = actionId;
+    if (f.applyActionToTasks?.checked) {
+      // Apply the project change and the task relink together, or neither.
+      try {
+        const candidate = structuredClone(state),
+          copy = candidate.projects.find((p) => p.id === next.id);
+        Object.assign(copy, next);
+        if (!actionId) delete copy.actionId;
+        state = bulkUpdateProjectTasks(candidate, next.id, { actionId });
+      } catch (err) {
+        $('#projectError').textContent = err.message;
+        return;
+      }
+    } else if (target) {
+      Object.assign(target, next);
+      if (!actionId) delete target.actionId;
+    } else state.projects.push(next);
     selectedProject = next.id;
     save();
     dialog.close();
     render();
+    if (f.applyActionToTasks?.checked) toast('تم ربط مهام المشروع بالفعل');
   };
   dialog.showModal();
 }
@@ -1473,7 +1519,7 @@ function renderProjectDetails() {
   }
   mountedProject = { id: project.id, keys: model.keys };
   details.dataset.projectId = project.id;
-  details.innerHTML = `<div class="project-heading"><div><h2>${esc(project.name)}</h2><span class="project-heading-count"><b data-project-summary="${esc(project.id)}" data-summary-kind="count">${model.done}/${model.roots.length}</b> مهام رئيسية مكتملة · <b data-project-summary="${esc(project.id)}" data-summary-kind="slots" title="الخانات المنجزة / الخانات المتوقعة">${projectSlotsLabel(project.id)}</b></span></div><strong class="project-heading-percent" data-project-summary="${esc(project.id)}" data-summary-kind="percent">${percentLabel(model.percent)}</strong><button type="button" id="projectGoals" class="project-goals-trigger" aria-label="أهداف المشروع">＋ هدف</button><details class="project-menu"><summary aria-label="إجراءات مشروع ${esc(project.name)}">${taskIcon('more')}</summary><div><button type="button" id="editProject">تعديل المشروع</button><button type="button" id="linkProjectTask">ربط مهمة موجودة</button><button type="button" id="bulkProjectTasks">تعديل جميع مهام المشروع</button><button type="button" id="deleteProject">حذف المشروع (الاحتفاظ بالمهام)</button><details><summary>خيارات إضافية</summary><button type="button" id="deleteProjectWithTasks">حذف المشروع ومهامه الحصرية نهائيًا</button></details><details class="project-info"><summary>تفاصيل المشروع والتقدم</summary>${project.description ? `<p>${esc(project.description)}</p>` : ''}<p data-project-summary="${esc(project.id)}" data-summary-kind="outcomes">${model.done} مكتملة · ${model.roots.filter((t) => outcome(t) === 'failed').length} لم تُفعل · ${model.roots.filter((t) => outcome(t) === 'pending').length} بانتظار التسجيل</p><p class="hint">نسبة المشروع = الخانات المنجزة ÷ الخانات المتوقعة للمهام النهائية. المهام بلا تقدير لا تدخل في النسبة، وعلامة صح تحتسب كامل خانات المهمة. المهام المشتركة تحتسب في كل مشروع مرتبط وتتشارك التقدم والنتائج. الأصل ذو الفروع يُحسب من فروعه دون احتسابه مرتين. المهام تشمل صندوق الوارد والنسخ الموزعة والمتكررة المسجلة ونسخ اليوم (${date}). الترتيب بالأرقام في «المزيد» لكل مهمة رئيسية.</p></details></div></details></div>
+  details.innerHTML = `<div class="project-heading"><div><h2>${esc(project.name)}</h2><span class="project-heading-count"><b data-project-summary="${esc(project.id)}" data-summary-kind="count">${model.done}/${model.roots.length}</b> مهام رئيسية مكتملة · <b data-project-summary="${esc(project.id)}" data-summary-kind="slots" title="الخانات المنجزة / الخانات المتوقعة">${projectSlotsLabel(project.id)}</b></span>${projectActionChip(project)}</div><strong class="project-heading-percent" data-project-summary="${esc(project.id)}" data-summary-kind="percent">${percentLabel(model.percent)}</strong><button type="button" id="projectGoals" class="project-goals-trigger" aria-label="أهداف المشروع">＋ هدف</button><details class="project-menu"><summary aria-label="إجراءات مشروع ${esc(project.name)}">${taskIcon('more')}</summary><div><button type="button" id="editProject">تعديل المشروع</button><button type="button" id="linkProjectTask">ربط مهمة موجودة</button><button type="button" id="bulkProjectTasks">تعديل جميع مهام المشروع</button><button type="button" id="deleteProject">حذف المشروع (الاحتفاظ بالمهام)</button><details><summary>خيارات إضافية</summary><button type="button" id="deleteProjectWithTasks">حذف المشروع ومهامه الحصرية نهائيًا</button></details><details class="project-info"><summary>تفاصيل المشروع والتقدم</summary>${project.description ? `<p>${esc(project.description)}</p>` : ''}<p data-project-summary="${esc(project.id)}" data-summary-kind="outcomes">${model.done} مكتملة · ${model.roots.filter((t) => outcome(t) === 'failed').length} لم تُفعل · ${model.roots.filter((t) => outcome(t) === 'pending').length} بانتظار التسجيل</p><p class="hint">نسبة المشروع = الخانات المنجزة ÷ الخانات المتوقعة للمهام النهائية. المهام بلا تقدير لا تدخل في النسبة، وعلامة صح تحتسب كامل خانات المهمة. المهام المشتركة تحتسب في كل مشروع مرتبط وتتشارك التقدم والنتائج. الأصل ذو الفروع يُحسب من فروعه دون احتسابه مرتين. المهام تشمل صندوق الوارد والنسخ الموزعة والمتكررة المسجلة ونسخ اليوم (${date}). الترتيب بالأرقام في «المزيد» لكل مهمة رئيسية.</p></details></div></details></div>
     <div class="project-progress-track" id="projectGoalsTrack" data-project-id="${esc(project.id)}"><progress class="project-heading-progress" data-project-summary="${esc(project.id)}" value="${model.percent}" max="100" aria-label="إنجاز ${esc(project.name)}"></progress><div class="project-goal-markers"></div></div><p class="project-goal-summary" id="projectGoalSummary" aria-live="polite"></p>
     <div class="project-list-toolbar"><label class="project-search"><span class="sr-only">بحث داخل المشروع</span><input type="search" id="projectSearch" placeholder="ابحث عن مهمة أو جزء أو صفحات…" value="${esc(ui.query)}" aria-controls="projectTaskList"></label><button type="button" id="clearProjectSearch" class="secondary" ${ui.query ? '' : 'hidden'}>مسح</button><button type="button" id="newProjectTask" class="primary">${taskIcon('plus')} مهمة</button><div class="project-expansion"><button type="button" id="expandProjectTasks">فتح الكل</button><button type="button" id="collapseProjectTasks">طي الكل</button></div><span id="projectSearchResults" role="status" aria-live="polite"></span></div><section id="projectTaskList" aria-label="مهام ${esc(project.name)}"></section>`;
   $('#projectGoals').onclick = () => openProjectGoals(project);
