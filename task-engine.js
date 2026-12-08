@@ -1469,6 +1469,34 @@ function attachTaskChecklist(form, task) {
     return checklist;
   };
 }
+// New tasks open on the day and periods of the last task created on this device.
+const LAST_TASK_PLACEMENT_KEY = 'waqti-last-task-placement';
+function lastTaskPlacement() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(LAST_TASK_PLACEMENT_KEY));
+    if (
+      saved &&
+      typeof saved.date === 'string' &&
+      (saved.date === '' || /^\d{4}-\d{2}-\d{2}$/.test(saved.date)) &&
+      Array.isArray(saved.prayers) &&
+      saved.prayers.every((p) => prayerOrder.includes(p))
+    )
+      return { date: saved.date, prayers: [...new Set(saved.prayers)] };
+  } catch {
+    /* Fall back to the current day and period. */
+  }
+  return null;
+}
+function rememberTaskPlacement(task) {
+  try {
+    localStorage.setItem(
+      LAST_TASK_PLACEMENT_KEY,
+      JSON.stringify({ date: task.date || '', prayers: taskPeriods(task) }),
+    );
+  } catch {
+    /* Remembering is a convenience; saving the task already succeeded. */
+  }
+}
 function openPlannerEditor(
   t = null,
   parent = null,
@@ -1506,6 +1534,12 @@ function openPlannerEditor(
   };
   // New tasks inside a project start with the project's linked action.
   if (!t) draft.actionId = projectActionId(draft.projectIds);
+  const placement = t ? null : lastTaskPlacement();
+  if (placement) {
+    draft.date = placement.date;
+    draft.prayers = placement.prayers;
+    draft.prayer = placement.prayers[0] ?? null;
+  }
   dialog.innerHTML = `<div class="dialog-head"><h2 id="plannerTitle">${t ? 'تعديل المهمة' : parent ? 'إضافة مهمة فرعية' : 'إضافة مهمة'}</h2><button type="button" id="closePlanner" aria-label="إغلاق">×</button></div><form id="plannerForm"><div class="planner-main-fields"><label class="field">المهمة<input name="taskName" maxlength="150" required value="${esc(draft.name)}"></label><label class="field">الوصف<input name="taskDescription" maxlength="500" value="${esc(draft.description || '')}" placeholder="مثل: من 1 إلى 21"></label></div>${draft.parentId ? `<p>ضمن: ${esc(parentName(draft))}</p>` : ''}<div class="planner-fields">${taskFields(draft, true, !!t)}</div><details class="planner-schedule-details" ${draft.startSlot != null ? 'open' : ''}><summary>حجز وقت في المطلوب</summary><label class="field">البداية<select name="startSlot"></select></label><details class="planner-capacity-details"><summary>الخانات المتاحة</summary><p id="plannerCapacity" class="capacity-note"></p></details><p class="hint">يحجز الخانات المتوقعة بالفعل المرتبط، دون تغيير التسجيل الفعلي أو الإنجاز.</p></details>${t?.recurrent ? '<p class="hint">تعديل هذه النسخة يفصلها عن السلسلة لهذا اليوم فقط.</p>' : ''}<p id="plannerError" role="alert"></p><div class="planner-form-actions"><button class="primary">حفظ المهمة</button><button type="button" class="secondary" data-editor-cancel>إلغاء</button></div></form>${t ? '<div class="planner-edit-actions"><button type="button" id="editorAddChild" class="secondary">＋ إضافة مهمة فرعية</button><button type="button" id="editorDeleteTask" class="danger">حذف المهمة</button></div>' : ''}`;
   if (t) {
     if (t.executionBase) {
@@ -1674,6 +1708,7 @@ function openPlannerEditor(
         recordTaskProgress(t, progress);
         save();
       } else savedTask = savePlannedTask(t, next, progress);
+      if (!t) rememberTaskPlacement(next);
       dialog.close();
       render();
       if (back) openPlannerEditor(findTask(back.id, back.date) || back);

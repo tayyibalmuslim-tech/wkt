@@ -64,7 +64,8 @@ assert.throws(()=>run("validatePlanning({...state,taskInbox:[{id:'bad',name:'bad
 run("const sd=taskDay(date);sd.taskSlotOwners={1:'manual'};sd.taskSlotValues={1:'old'};sd.taskSlotNotes={1:'old'};SlotTools.apply(sd,1,2,'planned','chosen','note',0);");
 assert.equal(run('day().taskSlotOwners[1]'),undefined);assert.equal(run('day().planned[1]'),'chosen');
 // Optional/multiple periods: one occurrence, shared outcome/progress and valid export.
-run("view='day';prayer=0;openPlannerEditor()");
+// Start this case from the current day and period rather than the last created task.
+run("localStorage.removeItem(LAST_TASK_PLACEMENT_KEY);view='day';prayer=0;openPlannerEditor()");
 f=$('#plannerForm').elements;f.taskName.value='عدة فترات';f.expectedSlots.value='2';
 click('#plannerForm [data-no-period]');
 click('#plannerForm [name=taskPeriods][value="0"]');click('#plannerForm [name=taskPeriods][value="4"]');submit('#plannerForm');
@@ -248,7 +249,7 @@ f=$('#plannerForm').elements;assert.equal(f.showInMonthlyCalendar.checked,false)
 assert.equal($(monthChip('legacy-month')).classList.contains('done'),true);
 assert.equal(run("completedSlots(findTask('legacy-month',date))"),1);
 // Every creation path defaults to visible.
-run('openPlannerEditor()');f=$('#plannerForm').elements;assert.equal(f.showInMonthlyCalendar.checked,true);f.taskName.value='جديدة';submit('#plannerForm');
+run('localStorage.removeItem(LAST_TASK_PLACEMENT_KEY);openPlannerEditor()');f=$('#plannerForm').elements;assert.equal(f.showInMonthlyCalendar.checked,true);f.taskName.value='جديدة';submit('#plannerForm');
 assert.equal(run("allTasksOn(date).find(t=>t.name==='جديدة').showInMonthlyCalendar"),true);
 click('#quickTaskButton');$('#quickTaskForm').elements.taskName.value='سريعة ظاهرة';submit('#quickTaskForm');
 assert.equal(run('state.taskInbox.at(-1).showInMonthlyCalendar'),true);
